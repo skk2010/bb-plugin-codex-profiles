@@ -227,31 +227,7 @@ export default async function plugin(bb: BbPluginApi) {
       (candidate) => candidate.status === "connected",
     );
     const found = await Promise.all(
-      hosts.map(async (target) => {
-        try {
-          const result = await host.call("discoverProfiles", null, {
-            hostId: target.id,
-            signal: AbortSignal.timeout(8_000),
-          });
-          return {
-            hostId: target.id,
-            hostName: target.name,
-            profiles: result.profiles,
-            error: null,
-          };
-        } catch (cause) {
-          return {
-            hostId: target.id,
-            hostName: target.name,
-            profiles: [] as CodexProfileMetadata[],
-            error: {
-              hostId: target.id,
-              hostName: target.name ?? target.id,
-              message: cause instanceof Error ? cause.message : String(cause),
-            },
-          };
-        }
-      }),
+      hosts.map((target) => discoverHostProfiles(target.id, target.name)),
     );
     const byId = new Map<string, CodexProfile>();
     for (const result of found) {
@@ -275,6 +251,40 @@ export default async function plugin(bb: BbPluginApi) {
         result.error === null ? [] : [result.error],
       ),
     };
+  }
+
+  async function discoverHostProfiles(
+    targetHostId: string,
+    targetHostName: string,
+  ): Promise<{
+    hostId: string;
+    hostName: string;
+    profiles: CodexProfileMetadata[];
+    error: { hostId: string; hostName: string; message: string } | null;
+  }> {
+    try {
+      const result = await host.call("discoverProfiles", null, {
+        hostId: targetHostId,
+        signal: AbortSignal.timeout(8_000),
+      });
+      return {
+        hostId: targetHostId,
+        hostName: targetHostName,
+        profiles: result.profiles,
+        error: null,
+      };
+    } catch (cause) {
+      return {
+        hostId: targetHostId,
+        hostName: targetHostName,
+        profiles: [],
+        error: {
+          hostId: targetHostId,
+          hostName: targetHostName,
+          message: cause instanceof Error ? cause.message : String(cause),
+        },
+      };
+    }
   }
 
   async function resolveRefreshHostId(input: {
@@ -342,6 +352,51 @@ export default async function plugin(bb: BbPluginApi) {
         ...discovered,
         ...context,
         projectDefaults: await readProjectDefaults(),
+      };
+    },
+    profiles_for_executor: async ({
+      projectId,
+      hostId,
+      environmentId,
+    }) => {
+      let targetHostId: string | null;
+      try {
+        targetHostId = await resolveRefreshHostId({
+          projectId,
+          hostId,
+          environmentId,
+        });
+      } catch (cause) {
+        return {
+          hostId: null,
+          profiles: [],
+          error: `Could not resolve the selected executor: ${
+            cause instanceof Error ? cause.message : String(cause)
+          }`,
+        };
+      }
+      if (targetHostId === null) {
+        return { hostId: null, profiles: [], error: null };
+      }
+      const target = (await bb.sdk.hosts.list()).find(
+        (candidate) => candidate.id === targetHostId,
+      );
+      if (target === undefined || target.status !== "connected") {
+        const targetName = target?.name ?? targetHostId;
+        return {
+          hostId: targetHostId,
+          profiles: [],
+          error: `Codex profiles are unavailable on ${targetName}: the machine is not connected`,
+        };
+      }
+      const result = await discoverHostProfiles(target.id, target.name);
+      return {
+        hostId: targetHostId,
+        profiles: result.profiles.map((profile) => ({
+          ...profile,
+          hostIds: [targetHostId],
+        })),
+        error: result.error?.message ?? null,
       };
     },
     profiles_get_pending: async ({ projectId }) => ({

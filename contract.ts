@@ -79,6 +79,22 @@ export const rpcContract = defineRpcContract({
       projectDefaultHostId: z.string().min(1).nullable(),
     }),
   },
+  profiles_for_executor: {
+    input: z
+      .object({
+        projectId: z.string().min(1),
+        hostId: z.string().min(1).nullable().optional(),
+        environmentId: z.string().min(1).nullable().optional(),
+      })
+      .refine((value) => !(value.hostId && value.environmentId), {
+        message: "hostId and environmentId are mutually exclusive",
+      }),
+    output: z.object({
+      hostId: z.string().min(1).nullable(),
+      profiles: z.array(profileSchema),
+      error: z.string().nullable(),
+    }),
+  },
   profiles_get_pending: {
     input: z.object({ projectId: z.string().min(1) }),
     output: z.object({ profileId: selectedProfileSchema.nullable() }),

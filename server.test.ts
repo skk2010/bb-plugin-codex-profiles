@@ -128,6 +128,48 @@ describe("Codex profile host routing", () => {
     });
   });
 
+  it("checks profiles on the selected execution host or environment", async () => {
+    const { harness } = await setup();
+    await expect(
+      harness.behavior.callRpc("profiles_for_executor", {
+        projectId: "project-1",
+        hostId: "host-local",
+      }),
+    ).resolves.toEqual({
+      hostId: "host-local",
+      profiles: [
+        {
+          id: "kimi",
+          model: "k3.1-pro",
+          modelProvider: "kimi",
+          reasoningEffort: "high",
+          hostIds: ["host-local"],
+        },
+      ],
+      error: null,
+    });
+    await expect(
+      harness.behavior.callRpc("profiles_for_executor", {
+        projectId: "project-1",
+        hostId: "host-primary",
+      }),
+    ).resolves.toEqual({
+      hostId: "host-primary",
+      profiles: [],
+      error: null,
+    });
+    await expect(
+      harness.behavior.callRpc("profiles_for_executor", {
+        projectId: "project-1",
+        environmentId: "environment-1",
+      }),
+    ).resolves.toMatchObject({
+      hostId: "host-local",
+      profiles: [{ id: "kimi", hostIds: ["host-local"] }],
+      error: null,
+    });
+  });
+
   it("refreshes the explicit host and applies that profile to model discovery", async () => {
     const { harness, modelCalls } = await setup();
     const result = await harness.behavior.callRpc("profiles_refresh_models", {

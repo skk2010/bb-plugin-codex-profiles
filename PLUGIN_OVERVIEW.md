@@ -5,7 +5,9 @@ composer's model list.
 ## What you get
 
 - A Codex profile picker in the new-thread composer, with "Codex default" plus
-  every valid `NAME.config.toml` profile found on connected machines.
+  the valid `NAME.config.toml` profiles found on the chosen execution machine
+  or environment. Before an executor is chosen, profiles include the machines
+  that can run the project.
 - Automatic model-list refresh for the selected profile on the machine that
   will run the thread.
 - Per-thread pinning, fork inheritance, and an optional default profile for

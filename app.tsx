@@ -41,6 +41,203 @@ type RefreshPlan = {
   error: string | null;
 };
 
+type ExecutorTarget =
+  | { kind: "unknown" }
+  | { kind: "none" }
+  | { kind: "host"; hostId: string }
+  | { kind: "environment"; environmentId: string }
+  | { kind: "project" };
+
+type ExecutorProfilesState =
+  | { key: string; status: "loading" }
+  | {
+      key: string;
+      status: "ready";
+      hostId: string | null;
+      profiles: CodexProfile[];
+      error: string | null;
+    };
+
+function executorTarget(
+  environment: ComposerEnvironment | undefined,
+): ExecutorTarget {
+  if (environment === undefined) return { kind: "unknown" };
+  switch (environment.type) {
+    case "host":
+      return environment.hostId === undefined
+        ? { kind: "project" }
+        : { kind: "host", hostId: environment.hostId };
+    case "reuse":
+      return {
+        kind: "environment",
+        environmentId: environment.environmentId,
+      };
+    case "provider":
+      if (environment.machine?.type === "existing") {
+        return { kind: "host", hostId: environment.machine.hostId };
+      }
+      return environment.machine?.type === "new"
+        ? { kind: "none" }
+        : { kind: "project" };
+    case "project-default":
+      return { kind: "project" };
+  }
+}
+
+function executorTargetSegment(target: ExecutorTarget): string {
+  switch (target.kind) {
+    case "unknown":
+      return "unknown";
+    case "none":
+      return "none";
+    case "host":
+      return `host:${target.hostId}`;
+    case "environment":
+      return `environment:${target.environmentId}`;
+    case "project":
+      return "project";
+  }
+}
+
+function defaultExecutorHostId(data: ProfilesData): string | null {
+  return data.projectDefaultHostId ?? data.primaryHostId;
+}
+
+function useExecutorProfiles(
+  projectId: string | null,
+  environment: ComposerEnvironment | undefined,
+  data: ProfilesData | null,
+) {
+  const rpc = useRpc<typeof rpcContract>();
+  const target = executorTarget(environment);
+  const key =
+    projectId === null
+      ? null
+      : `${projectId}|${executorTargetSegment(target)}`;
+  const targetKind = target.kind;
+  const targetHostId = target.kind === "host" ? target.hostId : null;
+  const targetEnvironmentId =
+    target.kind === "environment" ? target.environmentId : null;
+  const sequence = useRef(0);
+  const [state, setState] = useState<ExecutorProfilesState | null>(null);
+
+  useEffect(() => {
+    if (projectId === null || key === null || targetKind === "unknown") {
+      setState(null);
+      return;
+    }
+    if (targetKind === "none") {
+      setState({
+        key,
+        status: "ready",
+        hostId: null,
+        profiles: [],
+        error: null,
+      });
+      return;
+    }
+    if (data === null) return;
+    const currentSequence = ++sequence.current;
+    let cancelled = false;
+    setState((previous) =>
+      previous?.key === key ? previous : { key, status: "loading" },
+    );
+    const input =
+      targetKind === "host"
+        ? { projectId, hostId: targetHostId }
+        : targetKind === "environment"
+          ? { projectId, environmentId: targetEnvironmentId }
+          : { projectId };
+    void rpc.call("profiles_for_executor", input).then(
+      (result) => {
+        if (cancelled || currentSequence !== sequence.current) return;
+        setState({
+          key,
+          status: "ready",
+          hostId: result.hostId,
+          profiles: result.profiles,
+          error: result.error,
+        });
+      },
+      (cause) => {
+        if (cancelled || currentSequence !== sequence.current) return;
+        const fallbackHostId =
+          targetKind === "host"
+            ? targetHostId
+            : targetKind === "project" && data !== null
+              ? defaultExecutorHostId(data)
+              : null;
+        const canCheckLocally =
+          data !== null &&
+          fallbackHostId !== null &&
+          (targetKind === "host" || targetKind === "project");
+        setState({
+          key,
+          status: "ready",
+          hostId: fallbackHostId,
+          profiles: canCheckLocally
+            ? data.profiles.filter((profile) =>
+                profile.hostIds.includes(fallbackHostId),
+              )
+            : [],
+          error: canCheckLocally
+            ? null
+            : cause instanceof Error
+              ? cause.message
+              : String(cause),
+        });
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    data,
+    key,
+    projectId,
+    rpc,
+    targetEnvironmentId,
+    targetHostId,
+    targetKind,
+  ]);
+
+  const current = key !== null && state?.key === key ? state : null;
+  const ready =
+    target.kind === "unknown" ||
+    target.kind === "none" ||
+    current?.status === "ready";
+  let profiles: CodexProfile[] = [];
+  if (target.kind === "unknown") {
+    profiles = data?.profiles ?? [];
+  } else if (current?.status === "ready") {
+    profiles = current.profiles;
+  } else if (data !== null && target.kind === "host") {
+    profiles = data.profiles.filter((profile) =>
+      profile.hostIds.includes(target.hostId),
+    );
+  } else if (data !== null && target.kind === "project") {
+    const targetHost = defaultExecutorHostId(data);
+    if (targetHost !== null) {
+      profiles = data.profiles.filter((profile) =>
+        profile.hostIds.includes(targetHost),
+      );
+    }
+  }
+  return {
+    target,
+    key,
+    ready,
+    hostId:
+      current?.status === "ready"
+        ? current.hostId
+        : target.kind === "host"
+          ? target.hostId
+          : null,
+    profiles,
+    error: current?.status === "ready" ? current.error : null,
+  };
+}
+
 function useProfiles(projectId: string | null) {
   const rpc = useRpc<typeof rpcContract>();
   const loadSequence = useRef(0);
@@ -75,10 +272,14 @@ function useProfiles(projectId: string | null) {
   };
 }
 
-function profileLabel(profile: CodexProfile, hosts: CodexHost[]): string {
+function profileLabel(
+  profile: CodexProfile,
+  hosts: CodexHost[],
+  includeHosts: boolean,
+): string {
   const detail = profile.model ?? profile.modelProvider;
   const label = detail === null ? profile.id : `${profile.id} · ${detail}`;
-  if (profile.hostIds.length <= 1) return label;
+  if (!includeHosts || profile.hostIds.length <= 1) return label;
   const hostNames = profile.hostIds
     .map((hostId) => hosts.find((host) => host.id === hostId)?.name ?? hostId)
     .join(", ");
@@ -125,11 +326,46 @@ function planProfileRefresh(args: {
   projectId: string;
   environment: ComposerEnvironment | undefined;
   data: ProfilesData;
+  executorProfiles?: CodexProfile[];
+  executorHostId?: string | null;
 }): RefreshPlan {
-  const { profileId, projectId, environment, data } = args;
+  const {
+    profileId,
+    projectId,
+    environment,
+    data,
+    executorProfiles,
+    executorHostId,
+  } = args;
+  const isBaseProfile = profileId === BASE_PROFILE;
+  const scopedProfiles = executorProfiles ?? data.profiles;
   if (environment !== undefined) {
     const route = explicitModelRoute(environment);
     if (route !== null) {
+      if (!isBaseProfile && route.kind === "host") {
+        const profile = scopedProfiles.find(
+          (candidate) => candidate.id === profileId,
+        );
+        if (profile === undefined) {
+          return {
+            route,
+            targetKey: routeKey(route),
+            setEnvironmentHostId: null,
+            error: `Codex profile ${profileId} was not found`,
+          };
+        }
+        if (!profile.hostIds.includes(route.hostId)) {
+          return {
+            route,
+            targetKey: routeKey(route),
+            setEnvironmentHostId: null,
+            error: `Codex profile ${profileId} is not available on ${hostName(
+              data,
+              route.hostId,
+            )}`,
+          };
+        }
+      }
       return {
         route,
         targetKey: routeKey(route),
@@ -141,6 +377,14 @@ function planProfileRefresh(args: {
       environment.type === "provider" &&
       environment.machine?.type === "new"
     ) {
+      if (isBaseProfile) {
+        return {
+          route: { kind: "project", projectId },
+          targetKey: `explicit:${environment.type}`,
+          setEnvironmentHostId: null,
+          error: null,
+        };
+      }
       return {
         route: { kind: "project", projectId },
         targetKey: "",
@@ -149,6 +393,39 @@ function planProfileRefresh(args: {
           "Codex profiles require an existing machine; choose one with the profile installed",
       };
     }
+    if (
+      !isBaseProfile &&
+      (environment.type === "project-default" ||
+        environment.type === "host" ||
+        (environment.type === "provider" &&
+          environment.machine === undefined))
+    ) {
+      const targetHostId = executorHostId ?? defaultExecutorHostId(data);
+      if (targetHostId !== null) {
+        const profile = scopedProfiles.find(
+          (candidate) => candidate.id === profileId,
+        );
+        if (profile === undefined) {
+          return {
+            route: { kind: "project", projectId },
+            targetKey: `explicit:${environment.type}`,
+            setEnvironmentHostId: null,
+            error: `Codex profile ${profileId} was not found`,
+          };
+        }
+        if (!profile.hostIds.includes(targetHostId)) {
+          return {
+            route: { kind: "project", projectId },
+            targetKey: `explicit:${environment.type}`,
+            setEnvironmentHostId: null,
+            error: `Codex profile ${profileId} is not available on ${hostName(
+              data,
+              targetHostId,
+            )}`,
+          };
+        }
+      }
+    }
     return {
       route: { kind: "project", projectId },
       targetKey: `explicit:${environment.type}`,
@@ -156,7 +433,7 @@ function planProfileRefresh(args: {
       error: null,
     };
   }
-  if (profileId === BASE_PROFILE) {
+  if (isBaseProfile) {
     const targetHostId = data.projectDefaultHostId ?? data.primaryHostId;
     if (targetHostId === null) {
       return {
@@ -306,7 +583,26 @@ function NewThreadProfilePicker() {
   const projectDefault =
     (projectId === null ? undefined : data?.projectDefaults[projectId]) ??
     BASE_PROFILE;
-  const selected = picked ?? projectDefault;
+  const executor = useExecutorProfiles(projectId, environment, data);
+  const executorKey = executor.key;
+  const executorReady = executor.ready;
+  const executorHostId = executor.hostId;
+  const executorError = executor.error;
+  const rawSelected = picked ?? projectDefault;
+  const availableProfileIds = new Set(
+    executor.profiles.map((profile) => profile.id),
+  );
+  const hasSelectedProfile =
+    rawSelected === BASE_PROFILE || availableProfileIds.has(rawSelected);
+  const selectedUnavailable =
+    executorReady && !hasSelectedProfile;
+  const selected = hasSelectedProfile ? rawSelected : BASE_PROFILE;
+
+  useEffect(() => {
+    applySequence.current += 1;
+    lastRefreshKey.current = null;
+    setModelError(null);
+  }, [executorKey]);
 
   useEffect(() => {
     if (projectId === null || picked === null) return;
@@ -325,14 +621,76 @@ function NewThreadProfilePicker() {
   }, [picked, projectId, rpc, serializeRefresh]);
 
   useEffect(() => {
-    if (projectId === null || !pendingLoaded || data === null) return;
+    if (
+      projectId === null ||
+      !pendingLoaded ||
+      !executorReady ||
+      !selectedUnavailable ||
+      executorError !== null
+    ) {
+      return;
+    }
+    let cancelled = false;
+    const sequence = ++choiceSequence.current;
+    pendingLoadSequence.current += 1;
+    applySequence.current += 1;
+    setModelError(null);
+    void serializeRefresh(async () => {
+      if (cancelled || sequence !== choiceSequence.current) return;
+      try {
+        await rpc.call("profiles_set_pending", {
+          projectId,
+          profileId: BASE_PROFILE,
+        });
+        if (cancelled || sequence !== choiceSequence.current) return;
+        pendingProfile.current = BASE_PROFILE;
+        setPendingState({
+          projectId,
+          profileId: BASE_PROFILE,
+          loaded: true,
+        });
+      } catch (cause) {
+        if (cancelled || sequence !== choiceSequence.current) return;
+        setModelError(cause instanceof Error ? cause.message : String(cause));
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    data,
+    executorError,
+    executorKey,
+    executorReady,
+    pendingLoaded,
+    projectId,
+    rawSelected,
+    rpc,
+    selectedUnavailable,
+    serializeRefresh,
+  ]);
+
+  useEffect(() => {
+    if (
+      projectId === null ||
+      !pendingLoaded ||
+      data === null ||
+      !executorReady ||
+      selectedUnavailable
+    ) {
+      return;
+    }
     if (providerId !== undefined && providerId !== "codex") return;
-    const profileId = picked ?? projectDefault;
+    const profileId = selected;
     const plan = planProfileRefresh({
       profileId,
       projectId,
       environment,
       data,
+      executorProfiles:
+        executor.target.kind === "unknown" ? undefined : executor.profiles,
+      executorHostId:
+        executor.target.kind === "unknown" ? undefined : executor.hostId,
     });
     if (plan.error !== null) {
       setModelError(plan.error);
@@ -342,6 +700,8 @@ function NewThreadProfilePicker() {
       projectId,
       profileId,
       plan.targetKey,
+      executorKey ?? "",
+      executorHostId ?? "",
       data.primaryHostId ?? "",
       String(refreshNonce),
     ].join("|");
@@ -397,13 +757,16 @@ function NewThreadProfilePicker() {
     composer,
     data,
     environment,
+    executorHostId,
+    executorKey,
+    executorReady,
     pendingLoaded,
-    picked,
-    projectDefault,
     projectId,
     providerId,
     refreshNonce,
     rpc,
+    selected,
+    selectedUnavailable,
     serializeRefresh,
   ]);
 
@@ -412,11 +775,28 @@ function NewThreadProfilePicker() {
 
   const choose = (profileId: string) => {
     if (data === null) return;
+    if (
+      profileId !== BASE_PROFILE &&
+      !availableProfileIds.has(profileId)
+    ) {
+      const targetHost =
+        executorHostId === null
+          ? "the selected executor"
+          : hostName(data, executorHostId);
+      setModelError(
+        `Codex profile ${profileId} is not available on ${targetHost}`,
+      );
+      return;
+    }
     const plan = planProfileRefresh({
       profileId,
       projectId,
       environment: composer.selection?.environment,
       data,
+      executorProfiles:
+        executor.target.kind === "unknown" ? undefined : executor.profiles,
+      executorHostId:
+        executor.target.kind === "unknown" ? undefined : executor.hostId,
     });
     if (plan.error !== null) {
       setModelError(plan.error);
@@ -491,14 +871,18 @@ function NewThreadProfilePicker() {
         <select
           aria-label="Codex profile for this thread"
           className="h-8 max-w-52 cursor-pointer appearance-none bg-transparent pr-4 text-xs text-foreground outline-none disabled:cursor-wait disabled:opacity-60"
-          disabled={!pendingLoaded}
+          disabled={!pendingLoaded || !executorReady}
           value={selected}
           onChange={(event) => choose(event.target.value)}
         >
           <option value={BASE_PROFILE}>Codex default</option>
-          {data.profiles.map((profile) => (
+          {executor.profiles.map((profile) => (
             <option key={profile.id} value={profile.id}>
-              {profileLabel(profile, data.hosts)}
+              {profileLabel(
+                profile,
+                data.hosts,
+                executor.target.kind === "unknown",
+              )}
             </option>
           ))}
         </select>
@@ -522,6 +906,7 @@ function NewThreadProfilePicker() {
         aria-label="Refresh Codex profiles"
         title={
           modelError ??
+          executorError ??
           (data.hostErrors.length === 0
             ? "Refresh Codex profiles"
             : data.hostErrors

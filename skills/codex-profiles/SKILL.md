@@ -17,9 +17,10 @@ Changing the selector refreshes BB's host-scoped Codex model catalog with the
 chosen profile on the machine that will run the new thread, so the model
 picker follows that profile's `model_catalog_json` and default model. If a
 project checkout lives on a non-primary machine, selecting a profile routes the
-composer to that machine's project checkout. If an explicit environment does
-not have the selected profile, the selector reports that the profile is
-unavailable on that machine.
+composer to that machine's project checkout. Once an execution machine or
+environment is chosen, the selector checks that executor and only offers
+profiles present there. If the current selection is missing, it falls back to
+Codex default on that executor.
 
 List profiles visible on connected machines:
 

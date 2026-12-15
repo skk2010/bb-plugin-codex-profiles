@@ -12,14 +12,17 @@ remains authoritative.
 The selector supports:
 
 - "Codex default" for the machine's normal `~/.codex/config.toml`;
-- profile selection for the next thread;
+- profile selection for the next thread, limited to profiles present on the
+  chosen execution machine or environment;
+- automatic fallback to Codex default when the current selection is not present
+  on that executor;
 - automatic refresh of BB's Codex model list for the selected profile on the
   machine that will run the thread;
 - automatic project-checkout selection when BB's default new-thread model
   lookup would otherwise use the primary machine instead of the project's
   execution machine;
 - explicit machine, environment, and project routes, plus profile availability
-  checks on the target machine;
+  checks performed on the chosen executor;
 - a default profile for each project;
 - fork inheritance from the source thread;
 - a profile row in Thread Info.
