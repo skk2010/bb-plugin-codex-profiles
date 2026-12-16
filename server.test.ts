@@ -47,6 +47,7 @@ afterEach(async () => {
 
 async function setup() {
   const modelCalls: unknown[][] = [];
+  const modelProfiles: Array<string | null> = [];
   const metadata = new Map<string, Record<string, string>>();
   const { bb, harness } = createFakePluginHost({
     pluginId: "codex-profiles",
@@ -106,7 +107,7 @@ async function setup() {
         },
       },
     },
-    experimental_callHostRpc: async ({ method, hostId }) => {
+    experimental_callHostRpc: async ({ method, hostId, input }) => {
       if (method === "discoverProfiles") {
         return {
           codexHome: "/home/test/.codex",
@@ -119,12 +120,25 @@ async function setup() {
           args: ["model=\"k3.1-pro\""],
         };
       }
+      if (method === "prepareCatalog") {
+        return {
+          wrapperPath: `/tmp/${hostId}/catalog-proxy.mjs`,
+          args: ["--catalog-manifest", `/tmp/${hostId}/catalog.json`],
+        };
+      }
+      if (method === "listModels") {
+        const profileId = (input as { profileId: string | null }).profileId;
+        modelProfiles.push(profileId);
+        return profileId === null
+          ? { models: ["gpt-6.3-astra"], defaultModel: "gpt-6.3-astra" }
+          : { models: ["k3.1-pro"], defaultModel: "k3.1-pro" };
+      }
       throw new Error(`Unexpected host method ${String(method)}`);
     },
   });
   disposers.push(() => harness.lifecycle.dispose());
   await plugin(bb);
-  return { harness, modelCalls };
+  return { harness, modelCalls, modelProfiles, metadata };
 }
 
 describe("Codex profile host routing", () => {
@@ -193,8 +207,13 @@ describe("Codex profile host routing", () => {
     });
   });
 
-  it("refreshes the explicit host and applies that profile to composer model discovery", async () => {
-    const { harness, modelCalls } = await setup();
+  it("refreshes the selected profile without changing the shared host catalog", async () => {
+    const { harness, modelCalls, modelProfiles } = await setup();
+    const before = await harness.behavior.resolveProviderEnv("codex", {
+      threadId: null,
+      projectId: null,
+      hostId: "host-local",
+    });
     const result = await harness.behavior.callRpc("profiles_refresh_models", {
       projectId: "project-1",
       profileId: "kimi",
@@ -210,14 +229,44 @@ describe("Codex profile host routing", () => {
       hostId: "host-local",
       preferCached: false,
     });
-    const env = await harness.behavior.resolveProviderEnv("codex", {
+    expect(modelProfiles).toEqual(["kimi"]);
+    const after = await harness.behavior.resolveProviderEnv("codex", {
       threadId: null,
       projectId: null,
       hostId: "host-local",
     });
-    // The composer reads the model catalog again after this RPC returns, so
-    // the selected profile must remain attached to the host-scoped lookup.
-    expect(JSON.stringify(env)).toContain("k3.1-pro");
+    expect(after).toEqual(before);
+    expect(JSON.stringify(after)).toContain("--catalog-manifest");
+    expect(JSON.stringify(after)).not.toContain("k3.1-pro");
+  });
+
+  it("keeps an existing thread on its pinned profile while a new draft changes", async () => {
+    const { harness, metadata } = await setup();
+    metadata.set("thread-existing", {
+      profileId: "__base__",
+      source: "new-thread",
+    });
+    const before = await harness.behavior.resolveProviderEnv("codex", {
+      threadId: "thread-existing",
+      projectId: "project-1",
+      hostId: "host-local",
+    });
+    await harness.behavior.callRpc("profiles_refresh_models", {
+      projectId: "project-1",
+      profileId: "kimi",
+      hostId: "host-local",
+    });
+    const after = await harness.behavior.resolveProviderEnv("codex", {
+      threadId: "thread-existing",
+      projectId: "project-1",
+      hostId: "host-local",
+    });
+    expect(before).toEqual([]);
+    expect(after).toEqual([]);
+    expect(metadata.get("thread-existing")).toEqual({
+      profileId: "__base__",
+      source: "new-thread",
+    });
   });
 
   it("pins a profile on a composer-created thread", async () => {
@@ -289,18 +338,20 @@ describe("Codex profile host routing", () => {
   });
 
   it("falls back to the base catalog when the profile is absent on the host", async () => {
-    const { harness } = await setup();
+    const { harness, modelProfiles } = await setup();
     const result = await harness.behavior.callRpc("profiles_refresh_models", {
       projectId: "project-1",
       profileId: "kimi",
       hostId: "host-primary",
     });
     expect(result.error).toContain("not available on Primary");
+    expect(result.models).toEqual(["gpt-6.3-astra"]);
+    expect(modelProfiles).toEqual([null]);
     const env = await harness.behavior.resolveProviderEnv("codex", {
       threadId: null,
       projectId: null,
       hostId: "host-primary",
     });
-    expect(env).toEqual([]);
+    expect(JSON.stringify(env)).toContain("--catalog-manifest");
   });
 });

@@ -16,8 +16,10 @@ The selector supports:
   chosen execution machine or environment;
 - automatic fallback to Codex default when the current selection is not present
   on that executor;
-- automatic refresh of BB's Codex model list for the selected profile on the
-  machine that will run the thread;
+- a stable model list for each machine that combines Codex default with the
+  catalogs of profiles installed there, without changing another thread's
+  model catalog when the new-thread selector changes;
+- selection of the chosen profile's default model when the profile changes;
 - automatic project-checkout selection when BB's default new-thread model
   lookup would otherwise use the primary machine instead of the project's
   execution machine;
@@ -31,8 +33,10 @@ The plugin owns profile selection for threads created through BB's new-thread
 composer and their forks. Threads created by another plugin carry an
 `originPluginId`; Codex Profiles leaves those threads untouched so the creating
 plugin can apply its own provider settings. Profile-specific model discovery
-keeps the composer's selected profile active for the host-scoped model lookup
-that follows the selector change.
+reads that profile directly instead of replacing the machine's shared Codex
+environment. The shared model list stays unchanged while a draft picks a
+profile, so an existing thread keeps its own model choices. When the thread
+starts, its pinned profile is applied only to that thread.
 
 ## Local development
 

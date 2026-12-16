@@ -17,14 +17,15 @@ Profiles are the existing files under `CODEX_HOME` named `NAME.config.toml`.
 The selector does not copy or rewrite them. Editing a profile changes its
 launch settings after the next Codex process is constructed.
 
-Changing the selector refreshes BB's host-scoped Codex model catalog with the
-chosen profile on the machine that will run the new thread, so the model
-picker follows that profile's `model_catalog_json` and default model. If a
-project checkout lives on a non-primary machine, selecting a profile routes the
-composer to that machine's project checkout. Once an execution machine or
-environment is chosen, the selector checks that executor and only offers
-profiles present there. If the current selection is missing, it falls back to
-Codex default on that executor.
+Each machine has one stable model catalog containing Codex default and the
+models from profiles installed there. Changing the selector reads the chosen
+profile's own catalog and selects that profile's default model in the draft.
+It does not replace the shared machine catalog, so existing threads retain
+their own model choices. If a project checkout lives on a non-primary machine,
+selecting a profile routes the composer to that machine's project checkout.
+Once an execution machine or environment is chosen, the selector checks that
+executor and only offers profiles present there. If the current selection is
+missing, it falls back to Codex default on that executor.
 
 List profiles visible on connected machines:
 

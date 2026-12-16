@@ -529,6 +529,7 @@ function NewThreadProfilePicker() {
   const activeProject = useRef<string | null>(null);
   const pendingProfile = useRef<string | null>(null);
   const lastRefreshKey = useRef<string | null>(null);
+  const lastAppliedProfileKey = useRef<string | null>(null);
   const refreshTail = useRef<Promise<void>>(Promise.resolve());
 
   const serializeRefresh = useCallback(<T,>(work: () => Promise<T>) => {
@@ -545,6 +546,7 @@ function NewThreadProfilePicker() {
     choiceSequence.current += 1;
     applySequence.current += 1;
     lastRefreshKey.current = null;
+    lastAppliedProfileKey.current = null;
     setModelError(null);
     activeProject.current = projectId;
     pendingProfile.current = null;
@@ -708,6 +710,12 @@ function NewThreadProfilePicker() {
     if (lastRefreshKey.current === key) return;
     lastRefreshKey.current = key;
     const generation = ++applySequence.current;
+    const profileApplicationKey = [
+      projectId,
+      profileId,
+      executorKey ?? "",
+      executorHostId ?? "",
+    ].join("|");
     void serializeRefresh(async () => {
       if (generation !== applySequence.current) return;
       try {
@@ -746,6 +754,30 @@ function NewThreadProfilePicker() {
               result.error ??
                 `Could not select the project checkout on ${hostName(data, plan.setEnvironmentHostId)}`,
             );
+          }
+        }
+        if (
+          result.defaultModel !== null &&
+          result.error === null &&
+          lastAppliedProfileKey.current !== profileApplicationKey
+        ) {
+          if (
+            lastAppliedProfileKey.current === null &&
+            profileId === BASE_PROFILE
+          ) {
+            lastAppliedProfileKey.current = profileApplicationKey;
+          } else {
+            const updated = await composer.setSelection({
+              model: result.defaultModel,
+            });
+            if (generation !== applySequence.current) return;
+            if (updated.model !== result.defaultModel) {
+              setModelError(
+                `Could not select the default model for Codex profile ${profileId}`,
+              );
+            } else {
+              lastAppliedProfileKey.current = profileApplicationKey;
+            }
           }
         }
       } catch (cause) {

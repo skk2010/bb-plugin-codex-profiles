@@ -8,8 +8,10 @@ composer's model list.
   the valid `NAME.config.toml` profiles found on the chosen execution machine
   or environment. Before an executor is chosen, profiles include the machines
   that can run the project.
-- Automatic model-list refresh for the selected profile on the machine that
-  will run the thread.
+- A stable model list for each machine that includes Codex default and the
+  profile catalogs available there, without changing existing threads when the
+  new-thread selection changes.
+- Automatic selection of the chosen profile's default model.
 - Per-thread pinning, fork inheritance, and an optional default profile for
   each project.
 - A Codex profile row in Thread Info so you can see which profile a thread
@@ -23,9 +25,11 @@ configuration overrides and does not edit or copy the profile.
 
 A small local proxy removes BB's per-request model, reasoning, and
 service-tier values so the selected Codex profile remains authoritative. The
-selector also keeps model discovery on the execution machine. When a project
-runs on a non-primary machine, the plugin selects that machine's project
-checkout before refreshing the profile's host-scoped model catalog.
+selector also keeps model discovery on the execution machine. The shared
+machine catalog merges the installed profile catalogs and stays stable when a
+profile is chosen. The chosen profile's own catalog is read separately and its
+default model is selected in the draft. When a project runs on a non-primary
+machine, the plugin selects that machine's project checkout first.
 
 ## Requirements
 

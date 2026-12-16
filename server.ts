@@ -142,22 +142,43 @@ export default async function plugin(bb: BbPluginApi) {
     }
   }
 
+  async function catalogEnv(hostId: string) {
+    try {
+      const prepared = await host.call("prepareCatalog", null, {
+        hostId,
+        signal: AbortSignal.timeout(8_000),
+      });
+      return [
+        {
+          name: "BB_CODEX_BRIDGE_APP_SERVER_COMMAND",
+          value: prepared.wrapperPath,
+          reason: "Codex profile model catalog",
+        },
+        {
+          name: "BB_CODEX_BRIDGE_APP_SERVER_ARGS",
+          value: JSON.stringify(prepared.args),
+          reason: "Codex profile model catalog",
+        },
+      ];
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : String(cause);
+      bb.log.warn(`profile catalog unavailable: ${message}`);
+      return [];
+    }
+  }
+
   bb.providers.experimental_contributeEnv(
     PROVIDER_ID,
     async ({ threadId, hostId }) => {
-      let profileId: string;
       if (threadId === null) {
-        const active =
-          (await kv.get<Record<string, string>>("activeModelProfiles")) ?? {};
-        profileId = active[hostId] ?? BASE_PROFILE;
-      } else {
-        const thread = await bb.sdk.threads.get({ threadId });
-        // Codex Profiles owns the new-thread composer and its own forks. A
-        // thread created by another plugin carries originPluginId, so leave
-        // its provider configuration entirely to that plugin.
-        if (thread.originPluginId != null) return [];
-        profileId = (await choiceForThread(threadId, thread)).profileId;
+        return catalogEnv(hostId);
       }
+      const thread = await bb.sdk.threads.get({ threadId });
+      // Codex Profiles owns the new-thread composer and its own forks. A
+      // thread created by another plugin carries originPluginId, so leave
+      // its provider configuration entirely to that plugin.
+      if (thread.originPluginId != null) return [];
+      const profileId = (await choiceForThread(threadId, thread)).profileId;
       return profileEnv(hostId, profileId);
     },
   );
@@ -450,18 +471,14 @@ export default async function plugin(bb: BbPluginApi) {
           environmentId,
         });
         let profileError: string | null = null;
+        let catalogProfile = selected;
         if (targetHostId !== null) {
           const availability = await profileAvailability(
             targetHostId,
             selected,
           );
           profileError = availability.error;
-          const active =
-            (await kv.get<Record<string, string>>("activeModelProfiles")) ?? {};
-          active[targetHostId] = availability.available
-            ? selected
-            : BASE_PROFILE;
-          await kv.set("activeModelProfiles", active);
+          if (!availability.available) catalogProfile = BASE_PROFILE;
         }
         const result = await bb.sdk.providers.models(
           targetHostId === null
@@ -476,15 +493,39 @@ export default async function plugin(bb: BbPluginApi) {
                 preferCached: false,
               },
         );
-        const models = [...result.models, ...result.selectedOnlyModels];
+        const coreModels = [...result.models, ...result.selectedOnlyModels];
+        let models = coreModels.map((model) => model.model);
+        let defaultModel: string | null =
+          result.models.find((model) => model.isDefault)?.model ??
+          result.models[0]?.model ??
+          null;
+        let catalogError: string | null = null;
+        if (targetHostId !== null) {
+          try {
+            const profileCatalog = await host.call(
+              "listModels",
+              {
+                profileId:
+                  catalogProfile === BASE_PROFILE ? null : catalogProfile,
+              },
+              {
+                hostId: targetHostId,
+                signal: AbortSignal.timeout(25_000),
+              },
+            );
+            models = profileCatalog.models;
+            defaultModel = profileCatalog.defaultModel;
+          } catch (cause) {
+            catalogError =
+              cause instanceof Error ? cause.message : String(cause);
+          }
+        }
         return {
-          models: models.map((model) => model.model),
-          defaultModel:
-            result.models.find((model) => model.isDefault)?.model ??
-            result.models[0]?.model ??
-            null,
+          models,
+          defaultModel,
           error:
             profileError ??
+            catalogError ??
             (result.modelLoadError === null
               ? null
               : result.modelLoadError.detail ?? result.modelLoadError.code),

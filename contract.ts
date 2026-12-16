@@ -55,6 +55,20 @@ export const hostContract = defineRpcContract({
       args: z.array(z.string()).max(2048),
     }),
   },
+  prepareCatalog: {
+    input: z.null(),
+    output: z.object({
+      wrapperPath: z.string().min(1),
+      args: z.array(z.string()).max(2048),
+    }),
+  },
+  listModels: {
+    input: z.object({ profileId: profileIdSchema.nullable() }),
+    output: z.object({
+      models: z.array(z.string().min(1)).max(512),
+      defaultModel: z.string().min(1).nullable(),
+    }),
+  },
 });
 
 export const rpcContract = defineRpcContract({

@@ -100,6 +100,13 @@ it("shows Codex profiles and refreshes the execution host model catalog", async 
       ),
     ).toBe(true);
   });
+  await waitFor(() => {
+    expect(
+      slot.inspection.composer.selections.some(
+        (selection) => selection.model === "k3.1-pro",
+      ),
+    ).toBe(true);
+  });
 });
 
 it("routes a non-primary project to the machine that owns the profile", async () => {
