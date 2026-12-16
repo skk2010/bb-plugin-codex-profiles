@@ -27,6 +27,13 @@ The selector supports:
 - fork inheritance from the source thread;
 - a profile row in Thread Info.
 
+The plugin owns profile selection for threads created through BB's new-thread
+composer and their forks. Threads created by another plugin carry an
+`originPluginId`; Codex Profiles leaves those threads untouched so the creating
+plugin can apply its own provider settings. Profile-specific model discovery
+uses a temporary in-memory selection that is released when that catalog
+request finishes.
+
 ## Local development
 
 ```sh

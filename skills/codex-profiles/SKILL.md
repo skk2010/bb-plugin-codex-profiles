@@ -9,6 +9,10 @@ The user selects a Codex configuration profile in the new-thread composer.
 BB pins that selection when the thread first starts and applies the profile's
 top-level settings to the Codex app server for that thread.
 
+This plugin applies profiles only to composer-created threads and their forks.
+It keeps an existing pinned choice on those threads. It does not apply project
+defaults or pending choices to threads created by another plugin.
+
 Profiles are the existing files under `CODEX_HOME` named `NAME.config.toml`.
 The selector does not copy or rewrite them. Editing a profile changes its
 launch settings after the next Codex process is constructed.

@@ -29,6 +29,7 @@ export default async function plugin(bb: BbPluginApi) {
   const kv = bb.storage.kv;
   const host = bb.hosts.experimental_client({ contract: hostContract });
   let modelRefreshTail: Promise<void> = Promise.resolve();
+  const activeModelProfiles = new Map<string, string>();
 
   function serializeModelRefresh<T>(work: () => Promise<T>): Promise<T> {
     const run = modelRefreshTail.then(work, work);
@@ -76,10 +77,15 @@ export default async function plugin(bb: BbPluginApi) {
     return profileId;
   }
 
-  async function choiceForThread(threadId: string): Promise<ThreadChoice> {
+  async function choiceForThread(
+    threadId: string,
+    thread: {
+      projectId: string;
+      sourceThreadId: string | null;
+    },
+  ): Promise<ThreadChoice> {
     const existing = await readChoice(threadId);
     if (existing !== null) return existing;
-    const thread = await bb.sdk.threads.get({ threadId });
     let choice: ThreadChoice;
     if (thread.sourceThreadId !== null) {
       const source = await readChoice(thread.sourceThreadId);
@@ -139,14 +145,20 @@ export default async function plugin(bb: BbPluginApi) {
 
   bb.providers.experimental_contributeEnv(
     PROVIDER_ID,
-    async ({ threadId, projectId, hostId }) => {
+    async ({ threadId, hostId }) => {
       let profileId: string;
       if (threadId === null) {
-        const active =
-          (await kv.get<Record<string, string>>("activeModelProfiles")) ?? {};
-        profileId = active[hostId] ?? BASE_PROFILE;
+        // This map exists only while profiles_refresh_models is awaiting its
+        // own catalog request. It must not remain a host-wide selection after
+        // that call, or other plugins listing Codex models would inherit it.
+        profileId = activeModelProfiles.get(hostId) ?? BASE_PROFILE;
       } else {
-        profileId = (await choiceForThread(threadId)).profileId;
+        const thread = await bb.sdk.threads.get({ threadId });
+        // Codex Profiles owns the new-thread composer and its own forks. A
+        // thread created by another plugin carries originPluginId, so leave
+        // its provider configuration entirely to that plugin.
+        if (thread.originPluginId != null) return [];
+        profileId = (await choiceForThread(threadId, thread)).profileId;
       }
       return profileEnv(hostId, profileId);
     },
@@ -440,46 +452,53 @@ export default async function plugin(bb: BbPluginApi) {
           environmentId,
         });
         let profileError: string | null = null;
+        let activeHostId: string | null = null;
         if (targetHostId !== null) {
           const availability = await profileAvailability(
             targetHostId,
             selected,
           );
           profileError = availability.error;
-          const active =
-            (await kv.get<Record<string, string>>("activeModelProfiles")) ?? {};
-          active[targetHostId] = availability.available
-            ? selected
-            : BASE_PROFILE;
-          await kv.set("activeModelProfiles", active);
+          if (availability.available && selected !== BASE_PROFILE) {
+            activeModelProfiles.set(targetHostId, selected);
+            activeHostId = targetHostId;
+          } else {
+            activeModelProfiles.delete(targetHostId);
+          }
         }
-        const result = await bb.sdk.providers.models(
-          targetHostId === null
-            ? {
-                providerId: PROVIDER_ID,
-                projectId,
-                preferCached: false,
-              }
-            : {
-                providerId: PROVIDER_ID,
-                hostId: targetHostId,
-                preferCached: false,
-              },
-        );
-        const models = [...result.models, ...result.selectedOnlyModels];
-        return {
-          models: models.map((model) => model.model),
-          defaultModel:
-            result.models.find((model) => model.isDefault)?.model ??
-            result.models[0]?.model ??
-            null,
-          error:
-            profileError ??
-            (result.modelLoadError === null
-              ? null
-              : result.modelLoadError.detail ?? result.modelLoadError.code),
-          hostId: targetHostId,
-        };
+        try {
+          const result = await bb.sdk.providers.models(
+            targetHostId === null
+              ? {
+                  providerId: PROVIDER_ID,
+                  projectId,
+                  preferCached: false,
+                }
+              : {
+                  providerId: PROVIDER_ID,
+                  hostId: targetHostId,
+                  preferCached: false,
+                },
+          );
+          const models = [...result.models, ...result.selectedOnlyModels];
+          return {
+            models: models.map((model) => model.model),
+            defaultModel:
+              result.models.find((model) => model.isDefault)?.model ??
+              result.models[0]?.model ??
+              null,
+            error:
+              profileError ??
+              (result.modelLoadError === null
+                ? null
+                : result.modelLoadError.detail ?? result.modelLoadError.code),
+            hostId: targetHostId,
+          };
+        } finally {
+          if (activeHostId !== null) {
+            activeModelProfiles.delete(activeHostId);
+          }
+        }
       }),
     profiles_threads: async ({ threadIds }) => {
       const threads: Record<string, ThreadChoice> = {};

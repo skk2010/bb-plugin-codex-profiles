@@ -47,6 +47,7 @@ afterEach(async () => {
 
 async function setup() {
   const modelCalls: unknown[][] = [];
+  const metadata = new Map<string, Record<string, string>>();
   const { bb, harness } = createFakePluginHost({
     pluginId: "codex-profiles",
     sdk: {
@@ -80,6 +81,28 @@ async function setup() {
             selectedOnlyModels: [],
             modelLoadError: null,
           };
+        },
+      },
+      threads: {
+        get: async ({ threadId }: { threadId: string }) => ({
+          id: threadId,
+          projectId: "project-1",
+          providerId: "codex",
+          sourceThreadId: null,
+          originPluginId: threadId === "thread-from-plugin" ? "another-plugin" : null,
+        }),
+        getPluginMetadata: async ({ threadId }: { threadId: string }) =>
+          metadata.get(threadId) ?? null,
+        updatePluginMetadata: async ({
+          threadId,
+          set,
+        }: {
+          threadId: string;
+          set: Record<string, string>;
+        }) => {
+          const next = { ...(metadata.get(threadId) ?? {}), ...set };
+          metadata.set(threadId, next);
+          return next;
         },
       },
     },
@@ -170,7 +193,7 @@ describe("Codex profile host routing", () => {
     });
   });
 
-  it("refreshes the explicit host and applies that profile to model discovery", async () => {
+  it("refreshes the explicit host and releases the temporary profile selection", async () => {
     const { harness, modelCalls } = await setup();
     const result = await harness.behavior.callRpc("profiles_refresh_models", {
       projectId: "project-1",
@@ -192,7 +215,61 @@ describe("Codex profile host routing", () => {
       projectId: null,
       hostId: "host-local",
     });
+    // The profile is active while providers.models() is running, then cleared.
+    // A later unrelated catalog read must see the ordinary Codex environment.
+    expect(env).toEqual([]);
+  });
+
+  it("pins a profile on a composer-created thread", async () => {
+    const { harness } = await setup();
+    await harness.behavior.callRpc("profiles_set_default", {
+      projectId: "project-1",
+      profileId: "kimi",
+    });
+
+    const env = await harness.behavior.resolveProviderEnv("codex", {
+      threadId: "thread-from-composer",
+      projectId: "project-1",
+      hostId: "host-local",
+    });
     expect(JSON.stringify(env)).toContain("k3.1-pro");
+    await expect(
+      harness.behavior.callRpc("profiles_threads", {
+        threadIds: ["thread-from-composer"],
+      }),
+    ).resolves.toEqual({
+      threads: {
+        "thread-from-composer": {
+          profileId: "kimi",
+          source: "project",
+        },
+      },
+    });
+  });
+
+  it("does not consume or apply selections for a thread created by another plugin", async () => {
+    const { harness } = await setup();
+    await harness.behavior.callRpc("profiles_set_pending", {
+      projectId: "project-1",
+      profileId: "kimi",
+    });
+
+    const env = await harness.behavior.resolveProviderEnv("codex", {
+      threadId: "thread-from-plugin",
+      projectId: "project-1",
+      hostId: "host-local",
+    });
+    expect(env).toEqual([]);
+    await expect(
+      harness.behavior.callRpc("profiles_get_pending", {
+        projectId: "project-1",
+      }),
+    ).resolves.toEqual({ profileId: "kimi" });
+    await expect(
+      harness.behavior.callRpc("profiles_threads", {
+        threadIds: ["thread-from-plugin"],
+      }),
+    ).resolves.toEqual({ threads: {} });
   });
 
   it("resolves project and environment routes to the execution host", async () => {

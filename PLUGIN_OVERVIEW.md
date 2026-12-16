@@ -34,3 +34,10 @@ not provide model access or credentials; each profile uses the accounts and
 endpoints already configured for Codex, and provider usage and billing follow
 those accounts. The selected machine must have the profile file and, when no
 environment is chosen, be able to run the project.
+
+## Thread scope
+
+This plugin configures threads created through BB's new-thread composer and
+their forks. Threads created by another plugin carry an `originPluginId` and
+are left untouched, so plugins that create their own threads can apply their
+own Codex configuration independently.
