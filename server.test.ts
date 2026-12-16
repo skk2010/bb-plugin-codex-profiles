@@ -193,7 +193,7 @@ describe("Codex profile host routing", () => {
     });
   });
 
-  it("refreshes the explicit host and releases the temporary profile selection", async () => {
+  it("refreshes the explicit host and applies that profile to composer model discovery", async () => {
     const { harness, modelCalls } = await setup();
     const result = await harness.behavior.callRpc("profiles_refresh_models", {
       projectId: "project-1",
@@ -215,9 +215,9 @@ describe("Codex profile host routing", () => {
       projectId: null,
       hostId: "host-local",
     });
-    // The profile is active while providers.models() is running, then cleared.
-    // A later unrelated catalog read must see the ordinary Codex environment.
-    expect(env).toEqual([]);
+    // The composer reads the model catalog again after this RPC returns, so
+    // the selected profile must remain attached to the host-scoped lookup.
+    expect(JSON.stringify(env)).toContain("k3.1-pro");
   });
 
   it("pins a profile on a composer-created thread", async () => {
